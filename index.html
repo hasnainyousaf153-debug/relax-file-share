@@ -5,68 +5,174 @@
   <meta name="viewport" content="width=device-width,initial-scale=1" />
   <title>VideoX File Downloader</title>
   <style>
-    body { font-family: system-ui, sans-serif; background: #0f172a; color: #e2e8f0; display: grid; place-items: center; min-height: 100vh; margin: 0; }
-    .card { background: #1e293b; padding: 24px; border-radius: 14px; width: min(460px, 92vw); box-shadow: 0 12px 30px rgba(0,0,0,.35); }
-    button { width: 100%; padding: 12px 16px; border: 0; border-radius: 10px; background: #2563eb; color: #fff; font-weight: 700; cursor: pointer; margin-top: 14px; }
-    .status { margin-top: 12px; font-size: 14px; color: #93c5fd; word-break: break-word; }
+    body {
+      font-family: system-ui, -apple-system, sans-serif;
+      background: #0f172a;
+      color: #e2e8f0;
+      display: grid;
+      place-items: center;
+      min-height: 100vh;
+      margin: 0;
+      padding: 16px;
+      box-sizing: border-box;
+    }
+    .card {
+      background: #1e293b;
+      padding: 24px;
+      border-radius: 14px;
+      width: min(460px, 100%);
+      box-shadow: 0 12px 30px rgba(0, 0, 0, 0.35);
+    }
+    h2 {
+      margin: 0 0 6px;
+      font-size: 20px;
+      word-break: break-word;
+    }
+    .meta {
+      font-size: 13px;
+      color: #94a3b8;
+    }
+    button {
+      width: 100%;
+      padding: 12px 16px;
+      border: 0;
+      border-radius: 10px;
+      background: #2563eb;
+      color: #fff;
+      font-weight: 700;
+      font-size: 15px;
+      cursor: pointer;
+      margin-top: 16px;
+    }
+    button:disabled {
+      opacity: 0.55;
+      cursor: not-allowed;
+    }
+    .bar-wrap {
+      width: 100%;
+      height: 8px;
+      background: #0f172a;
+      border-radius: 999px;
+      overflow: hidden;
+      margin-top: 12px;
+      display: none;
+    }
+    .bar {
+      height: 100%;
+      width: 0%;
+      background: #38bdf8;
+      transition: width 0.2s ease;
+    }
+    .status {
+      margin-top: 12px;
+      font-size: 13px;
+      color: #93c5fd;
+      word-break: break-word;
+    }
   </style>
 </head>
 <body>
   <div class="card">
     <h2 id="fileName">Loading file info...</h2>
-    <div id="meta" style="font-size:13px;color:#94a3b8;"></div>
+    <div class="meta" id="meta"></div>
     <button id="dlBtn" disabled>Download Complete File</button>
+    <div class="bar-wrap" id="barWrap">
+      <div class="bar" id="bar"></div>
+    </div>
     <div class="status" id="status"></div>
   </div>
 
   <script>
+    // Apna Cloudflare Worker URL yahan daalo (e.g. https://videox-proxy.your-sub.workers.dev)
+    const PROXY_BASE = "https://YOUR-WORKER.workers.dev";
+
     function decodeManifest() {
       const hash = location.hash.startsWith("#pack=") ? location.hash.slice(6) : "";
       const query = new URLSearchParams(location.search).get("pack") || "";
-      const raw = hash || query;
+      const raw = (hash || query).trim();
       if (!raw) return null;
-      const b64 = raw.replace(/-/g, "+").replace(/_/g, "/");
-      const pad = b64 + "=".repeat((4 - (b64.length % 4)) % 4);
-      const json = decodeURIComponent(escape(atob(pad)));
-      return JSON.parse(json);
+
+      try {
+        const b64 = raw.replace(/-/g, "+").replace(/_/g, "/");
+        const pad = b64 + "=".repeat((4 - (b64.length % 4)) % 4);
+        const binary = atob(pad);
+        const bytes = new Uint8Array(binary.length);
+        for (let i = 0; i < binary.length; i++) {
+          bytes[i] = binary.charCodeAt(i);
+        }
+        const json = new TextDecoder().decode(bytes);
+        return JSON.parse(json);
+      } catch (e) {
+        console.error("Manifest decode error:", e);
+        return null;
+      }
+    }
+
+    function buildProxyUrl(partUrl) {
+      const base = PROXY_BASE.replace(/\/+$/, "");
+      return `${base}/?u=${encodeURIComponent(partUrl)}`;
     }
 
     const manifest = decodeManifest();
     const nameEl = document.getElementById("fileName");
     const metaEl = document.getElementById("meta");
     const btn = document.getElementById("dlBtn");
+    const barWrap = document.getElementById("barWrap");
+    const barEl = document.getElementById("bar");
     const statusEl = document.getElementById("status");
 
     if (!manifest || !Array.isArray(manifest.parts) || manifest.parts.length === 0) {
       nameEl.textContent = "Invalid or missing link";
+      statusEl.textContent = "Link mein #pack= data nahi mila.";
     } else {
-      nameEl.textContent = manifest.name || "downloaded_file";
-      metaEl.textContent = `${manifest.parts.length} part(s) • ${((manifest.size || 0) / (1024 * 1024)).toFixed(2)} MB`;
+      const fileName = manifest.name || "downloaded_file";
+      const sizeMb = ((manifest.size || 0) / (1024 * 1024)).toFixed(2);
+      nameEl.textContent = fileName;
+      metaEl.textContent = `${manifest.parts.length} part(s) • ${sizeMb} MB`;
       btn.disabled = false;
 
       btn.addEventListener("click", async () => {
+        if (PROXY_BASE.includes("YOUR-WORKER")) {
+          statusEl.textContent = "Pehle index.html mein PROXY_BASE apna Worker URL set karo.";
+          return;
+        }
+
         btn.disabled = true;
+        barWrap.style.display = "block";
+        barEl.style.width = "0%";
+
         try {
           const blobs = [];
-          for (let i = 0; i < manifest.parts.length; i++) {
-            statusEl.textContent = `Downloading part ${i + 1} of ${manifest.parts.length}...`;
-            const res = await fetch(manifest.parts[i]);
-            if (!res.ok) throw new Error(`Part ${i + 1} failed (${res.status})`);
+          const total = manifest.parts.length;
+
+          for (let i = 0; i < total; i++) {
+            statusEl.textContent = `Downloading part ${i + 1} of ${total}...`;
+            const res = await fetch(buildProxyUrl(manifest.parts[i]));
+            if (!res.ok) {
+              throw new Error(`Part ${i + 1} failed (HTTP ${res.status})`);
+            }
             blobs.push(await res.blob());
+            barEl.style.width = `${Math.round(((i + 1) / total) * 90)}%`;
           }
+
           statusEl.textContent = "Merging file...";
-          const merged = new Blob(blobs, { type: manifest.mime || "application/octet-stream" });
-          const url = URL.createObjectURL(merged);
+          const merged = new Blob(blobs, {
+            type: manifest.mime || "application/octet-stream"
+          });
+          barEl.style.width = "100%";
+
+          const blobUrl = URL.createObjectURL(merged);
           const a = document.createElement("a");
-          a.href = url;
-          a.download = manifest.name || "downloaded_file";
+          a.href = blobUrl;
+          a.download = fileName;
           document.body.appendChild(a);
           a.click();
           a.remove();
-          setTimeout(() => URL.revokeObjectURL(url), 15000);
+
+          setTimeout(() => URL.revokeObjectURL(blobUrl), 20000);
           statusEl.textContent = "Download started!";
         } catch (err) {
-          statusEl.textContent = `Browser merge failed (CORS/expiry): ${err.message}`;
+          statusEl.textContent = `Merge failed: ${err.message}`;
           btn.disabled = false;
         }
       });
